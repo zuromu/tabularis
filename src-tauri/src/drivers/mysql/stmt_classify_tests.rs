@@ -59,6 +59,29 @@ fn leading_hash_comments_are_skipped() {
 }
 
 #[test]
+fn routes_trigger_and_event_ddl_through_text_protocol() {
+    // A trigger or event body with `BEGIN … END` holds inner `;`, so
+    // `is_single_statement` is false and the statement would be prepared.
+    // MySQL rejects CREATE TRIGGER / EVENT in the prepared protocol
+    // (error 1295), so they have to go through the text protocol.
+    for sql in [
+        "CREATE TRIGGER t_ins AFTER INSERT ON some_table FOR EACH ROW BEGIN INSERT INTO log_table (entity_id) VALUES (NEW.id); END",
+        "CREATE DEFINER=`root`@`localhost` TRIGGER t_ins AFTER INSERT ON some_table FOR EACH ROW BEGIN INSERT INTO log_table (entity_id) VALUES (NEW.id); END",
+        "CREATE OR REPLACE DEFINER=`root`@`localhost` TRIGGER t_ins AFTER INSERT ON some_table FOR EACH ROW BEGIN INSERT INTO log_table (entity_id) VALUES (NEW.id); END",
+        "DROP TRIGGER IF EXISTS t_ins",
+        "CREATE EVENT e_cleanup ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM log_table WHERE created_at < NOW(); END",
+        "CREATE DEFINER=`root`@`localhost` EVENT e_cleanup ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM log_table; END",
+        "ALTER EVENT e_cleanup DISABLE",
+        "DROP EVENT IF EXISTS e_cleanup",
+    ] {
+        assert!(
+            is_text_protocol_stmt(sql),
+            "expected text protocol routing for {sql}"
+        );
+    }
+}
+
+#[test]
 fn is_single_statement_accepts_a_text_without_separators() {
     for sql in [
         "SELECT * FROM `items` LIMIT 501 OFFSET 0",

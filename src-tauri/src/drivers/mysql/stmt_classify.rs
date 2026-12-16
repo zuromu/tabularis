@@ -173,14 +173,15 @@ fn is_keyword_boundary(bytes: &[u8], idx: usize) -> bool {
 
 /// Returns `true` when a `CREATE [OR REPLACE] DEFINER = …` statement's
 /// object-type keyword — the first top-level object keyword after the
-/// definer clause — is `PROCEDURE` or `FUNCTION`. This is tighter than
-/// `contains` over the full statement, which would overmatch when a
+/// definer clause — is an object type the prepared-statement protocol
+/// rejects: `PROCEDURE`, `FUNCTION`, `TRIGGER` or `EVENT`. This is tighter
+/// than `contains` over the full statement, which would overmatch when a
 /// VIEW's `SELECT` body mentions ` PROCEDURE`/` FUNCTION`, and it
 /// tolerates spaced definer forms such as `'root' @ 'localhost'`.
-pub(super) fn definer_stmt_is_routine(head: &str) -> bool {
+pub(super) fn definer_stmt_is_text_protocol(head: &str) -> bool {
     matches!(
         after_definer_clause(head).and_then(|rest| rest.split_whitespace().next()),
-        Some("PROCEDURE" | "FUNCTION")
+        Some("PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT")
     )
 }
 
@@ -222,16 +223,16 @@ fn token_matches(tok: &str, kw: &str) -> bool {
 pub(super) fn is_text_protocol_stmt(query: &str) -> bool {
     let head = crate::drivers::common::strip_leading_sql_comments_for(query, *HASH_COMMENTS)
         .to_uppercase();
-    let is_create_definer_routine =
-        starts_with_keywords(&head, &["CREATE", "DEFINER"]) && definer_stmt_is_routine(&head);
-    // MariaDB allows `CREATE OR REPLACE [DEFINER = …] PROCEDURE|FUNCTION`,
-    // which is likewise rejected by the prepared-statement protocol. MySQL
-    // does NOT support `OR REPLACE` for routines, but the same text-protocol
-    // routing applies whenever such a statement is submitted against a
-    // MariaDB backend.
-    let is_create_or_replace_routine =
+    let is_create_definer_text_object =
+        starts_with_keywords(&head, &["CREATE", "DEFINER"]) && definer_stmt_is_text_protocol(&head);
+    // MariaDB allows `CREATE OR REPLACE [DEFINER = …] PROCEDURE|FUNCTION`
+    // (and TRIGGER/EVENT), which is likewise rejected by the
+    // prepared-statement protocol. MySQL does NOT support `OR REPLACE` for
+    // routines, but the same text-protocol routing applies whenever such a
+    // statement is submitted against a MariaDB backend.
+    let is_create_or_replace_definer_text_object =
         starts_with_keywords(&head, &["CREATE", "OR", "REPLACE", "DEFINER"])
-            && definer_stmt_is_routine(&head);
+            && definer_stmt_is_text_protocol(&head);
 
     head.starts_with("BEGIN")
         || head.starts_with("START TRANSACTION")
@@ -252,8 +253,18 @@ pub(super) fn is_text_protocol_stmt(query: &str) -> bool {
         // fragile `starts_with` form would miss the double space.
         || starts_with_keywords(&head, &["CREATE", "OR", "REPLACE", "PROCEDURE"])
         || starts_with_keywords(&head, &["CREATE", "OR", "REPLACE", "FUNCTION"])
-        || is_create_definer_routine
-        || is_create_or_replace_routine
+        // Trigger and event bodies hold inner `;` (BEGIN … END), so they are
+        // not single statements and would otherwise be prepared; MySQL
+        // rejects CREATE TRIGGER/EVENT in the prepared protocol (error 1295).
+        || starts_with_keywords(&head, &["CREATE", "TRIGGER"])
+        || starts_with_keywords(&head, &["CREATE", "OR", "REPLACE", "TRIGGER"])
+        || starts_with_keywords(&head, &["DROP", "TRIGGER"])
+        || starts_with_keywords(&head, &["CREATE", "EVENT"])
+        || starts_with_keywords(&head, &["CREATE", "OR", "REPLACE", "EVENT"])
+        || starts_with_keywords(&head, &["ALTER", "EVENT"])
+        || starts_with_keywords(&head, &["DROP", "EVENT"])
+        || is_create_definer_text_object
+        || is_create_or_replace_definer_text_object
 }
 
 fn skip_ws_and_mysql_comments(s: &str) -> &str {
